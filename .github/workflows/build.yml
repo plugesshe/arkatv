@@ -16,6 +16,10 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Work happens on a branch: let it keep its own dependency cache, so that builds do not
+          # download everything again each time (the package servers then refuse with 429).
+          cache-read-only: false
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
       - name: Lint
