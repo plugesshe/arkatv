@@ -109,6 +109,110 @@ object Tmdb {
         )
     }
 
+    class Person(val name: String, val role: String, val photo: String)
+
+    /** What a detail screen adds to the catalogue entry. Ids refer to TMDB, not to the source. */
+    class Details(
+        val tagline: String,
+        val genres: List<String>,
+        val runtimeMinutes: Int,
+        val directors: List<String>,
+        val cast: List<Person>,
+        val collectionId: Int,
+        val collectionName: String,
+        val recommended: List<Int>,
+    )
+
+    class EpisodeInfo(val name: String, val overview: String, val still: String, val runtimeMinutes: Int)
+
+    private const val PROFILE = "https://image.tmdb.org/t/p/w185"
+    private const val STILL = "https://image.tmdb.org/t/p/w300"
+
+    fun detailsJson(token: String, movie: Boolean, id: Int): String = Http.getString(
+        API + (if (movie) "/movie/" else "/tv/") + id + "?language=fr-FR&append_to_response=credits,recommendations",
+        bearer = token,
+    )
+
+    fun collectionJson(token: String, id: Int): String =
+        Http.getString("$API/collection/$id?language=fr-FR", bearer = token)
+
+    fun seasonJson(token: String, seriesId: Int, season: Int): String =
+        Http.getString("$API/tv/$seriesId/season/$season?language=fr-FR", bearer = token)
+
+    fun parseDetails(json: String, movie: Boolean): Details {
+        val root = JSONObject(json)
+        val genres = root.optJSONArray("genres")
+        val credits = root.optJSONObject("credits")
+        val cast = credits?.optJSONArray("cast")
+        val crew = credits?.optJSONArray("crew")
+        val people = ArrayList<Person>()
+        if (cast != null) {
+            for (i in 0 until minOf(cast.length(), 14)) {
+                val person = cast.optJSONObject(i) ?: continue
+                val photo = person.optString("profile_path").takeIf { it.startsWith("/") }
+                people.add(Person(person.optString("name"), person.optString("character"), if (photo != null) PROFILE + photo else ""))
+            }
+        }
+        val directors = ArrayList<String>()
+        if (movie && crew != null) {
+            for (i in 0 until crew.length()) {
+                val person = crew.optJSONObject(i) ?: continue
+                if (person.optString("job") == "Director") directors.add(person.optString("name"))
+            }
+        } else if (!movie) {
+            val creators = root.optJSONArray("created_by")
+            if (creators != null) for (i in 0 until creators.length()) creators.optJSONObject(i)?.optString("name")?.let(directors::add)
+        }
+        val recommended = ArrayList<Int>()
+        root.optJSONObject("recommendations")?.optJSONArray("results")?.let { results ->
+            for (i in 0 until results.length()) results.optJSONObject(i)?.optInt("id")?.takeIf { it > 0 }?.let(recommended::add)
+        }
+        val collection = root.optJSONObject("belongs_to_collection")
+        val runtime = if (movie) {
+            root.optInt("runtime")
+        } else {
+            root.optJSONArray("episode_run_time")?.let { if (it.length() > 0) it.optInt(0) else 0 } ?: 0
+        }
+        return Details(
+            tagline = root.optString("tagline").trim(),
+            genres = if (genres == null) emptyList() else (0 until genres.length()).mapNotNull {
+                genres.optJSONObject(it)?.optString("name")?.takeIf { name -> name.isNotBlank() }
+            },
+            runtimeMinutes = runtime,
+            directors = directors.filter { it.isNotBlank() }.distinct().take(3),
+            cast = people.filter { it.name.isNotBlank() },
+            collectionId = collection?.optInt("id") ?: 0,
+            collectionName = collection?.optString("name").orEmpty(),
+            recommended = recommended,
+        )
+    }
+
+    /** Ids of the films of a saga, in release order (undated ones last). */
+    fun parseCollection(json: String): List<Int> {
+        val parts = JSONObject(json).optJSONArray("parts") ?: return emptyList()
+        return (0 until parts.length()).mapNotNull { parts.optJSONObject(it) }
+            .filter { it.optInt("id") > 0 }
+            .sortedBy { it.optString("release_date").ifBlank { "9999" } }
+            .map { it.optInt("id") }
+    }
+
+    /** Episodes of a season, by episode number. */
+    fun parseSeason(json: String): Map<Int, EpisodeInfo> {
+        val episodes = JSONObject(json).optJSONArray("episodes") ?: return emptyMap()
+        val out = HashMap<Int, EpisodeInfo>()
+        for (i in 0 until episodes.length()) {
+            val item = episodes.optJSONObject(i) ?: continue
+            val still = item.optString("still_path").takeIf { it.startsWith("/") }
+            out[item.optInt("episode_number")] = EpisodeInfo(
+                name = item.optString("name").trim(),
+                overview = item.optString("overview").trim(),
+                still = if (still != null) STILL + still else "",
+                runtimeMinutes = item.optInt("runtime"),
+            )
+        }
+        return out
+    }
+
     /** Address of the trailer on YouTube, French first, or null when TMDB lists none. */
     fun trailer(token: String, movie: Boolean, id: Int): String? {
         val path = API + (if (movie) "/movie/" else "/tv/") + id + "/videos?language="

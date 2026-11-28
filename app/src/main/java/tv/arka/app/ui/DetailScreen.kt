@@ -52,6 +52,7 @@ import tv.arka.app.data.Progress
 import tv.arka.app.data.Repo
 import tv.arka.app.data.Vod
 import tv.arka.app.data.TitleCleaner
+import tv.arka.app.data.Tmdb
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -102,6 +103,11 @@ fun DetailScreen(vod: Vod, onBack: () -> Unit, onOpen: (Vod) -> Unit) {
         selectedSeason in seasonNumbers -> selectedSeason
         upNext != null -> upNext.season
         else -> seasonNumbers.firstOrNull()
+    }
+    // Names, summaries and pictures of the episodes from TMDB, where the source has none.
+    var episodeInfo by remember(vod.id) { mutableStateOf(mapOf<Int, Tmdb.EpisodeInfo>()) }
+    LaunchedEffect(vod.id, season) {
+        episodeInfo = if (vod.kind == VodKind.SERIES && season >= 0) Repo.seasonInfo(vod, season) else emptyMap()
     }
     val episodes = if (season != null) seasons[season].orEmpty() else emptyList()
 
@@ -240,7 +246,7 @@ fun DetailScreen(vod: Vod, onBack: () -> Unit, onOpen: (Vod) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(ArkaSpacing.sm),
                 ) {
                     items(episodes) { episode ->
-                        EpisodeRow(vod, episode, "e:${episode.id}" in watched) { playEpisode(episode, false) }
+                        EpisodeRow(vod, episode, "e:${episode.id}" in watched, episodeInfo[episode.number]) { playEpisode(episode, false) }
                     }
                 }
             }
@@ -277,7 +283,7 @@ fun DetailScreen(vod: Vod, onBack: () -> Unit, onOpen: (Vod) -> Unit) {
                             }
                         }
                     }
-                    similarRow(similar, onOpen)
+                    similarRow(vod, similar, onOpen)
                 }
             }
         }
@@ -363,15 +369,16 @@ fun DetailScreen(vod: Vod, onBack: () -> Unit, onOpen: (Vod) -> Unit) {
                     }
                 }
                 items(episodes) { episode ->
-                    EpisodeRow(vod, episode, "e:${episode.id}" in watched) { playEpisode(episode, false) }
+                    EpisodeRow(vod, episode, "e:${episode.id}" in watched, episodeInfo[episode.number]) { playEpisode(episode, false) }
                 }
             }
-            similarRow(similar, onOpen)
+            similarRow(vod, similar, onOpen)
         }
     }
 }
 
-private fun LazyListScope.similarRow(similar: List<Vod>, onOpen: (Vod) -> Unit) {
+private fun LazyListScope.similarRow(vod: Vod, similar: List<Vod>, onOpen: (Vod) -> Unit) {
+    item { TitleExtrasSection(vod, onOpen) }
     if (similar.isNotEmpty()) {
         item { VodRow("Contenus similaires", similar, onOpen) }
     }
@@ -463,7 +470,7 @@ private fun SeasonLine(number: Int, episodes: List<Episode>, watched: Set<String
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun EpisodeRow(vod: Vod, episode: Episode, watched: Boolean, onClick: () -> Unit) {
+private fun EpisodeRow(vod: Vod, episode: Episode, watched: Boolean, info: Tmdb.EpisodeInfo?, onClick: () -> Unit) {
     val tv = LocalIsTv.current
     val context = LocalContext.current
     val progress = Repo.progressFor("e:${episode.id}")
@@ -481,7 +488,7 @@ private fun EpisodeRow(vod: Vod, episode: Episode, watched: Boolean, onClick: ()
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(if (tv) 150.dp else 128.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(ArkaRadius.sm)).background(ArkaColors.Surface)) {
-            val image = episode.image.ifBlank { vod.poster }
+            val image = episode.image.ifBlank { info?.still.orEmpty() }.ifBlank { vod.poster }
             if (image.isNotBlank()) ArkaImage(image, Modifier.fillMaxSize())
             if (watched) {
                 ArkaBadge("VU", Modifier.padding(6.dp))
@@ -497,7 +504,7 @@ private fun EpisodeRow(vod: Vod, episode: Episode, watched: Boolean, onClick: ()
         }
         Column(Modifier.weight(1f).padding(start = ArkaSpacing.md)) {
             Text(
-                "${episode.number}. " + TitleCleaner.episode(episode.title).ifBlank { "Épisode ${episode.number}" },
+                "${episode.number}. " + info?.name.orEmpty().ifBlank { TitleCleaner.episode(episode.title) }.ifBlank { "Épisode ${episode.number}" },
                 color = if (watched) ArkaColors.TextSecondary else ArkaColors.TextPrimary,
                 style = ArkaTheme.type.label,
                 fontSize = if (tv) 13.sp else 14.sp,
@@ -514,9 +521,10 @@ private fun EpisodeRow(vod: Vod, episode: Episode, watched: Boolean, onClick: ()
             if (line.isNotBlank()) {
                 Text(line, color = ArkaColors.TextSecondary, fontSize = if (tv) 11.sp else 12.sp, modifier = Modifier.padding(top = 2.dp))
             }
-            if (tv && episode.plot.isNotBlank()) {
+            val summary = episode.plot.ifBlank { info?.overview.orEmpty() }
+            if (tv && summary.isNotBlank()) {
                 Text(
-                    episode.plot,
+                    summary,
                     color = ArkaColors.TextTertiary,
                     fontSize = 11.sp,
                     maxLines = 2,

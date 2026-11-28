@@ -84,6 +84,11 @@ fun HomeScreen(
     // ArkaTV's own rows, once enough titles have been matched; the provider's categories otherwise.
     val smartRows = if (Repo.smartHome) Repo.smartRows else emptyList()
     val heroPicks = if (Repo.smartHome) Repo.heroPicks else emptyList()
+    val personalRows = if (Repo.smartHome) Repo.personalRows else emptyList()
+    // Rebuilt when the history of the profile changes, and once titles have been matched.
+    LaunchedEffect(Repo.progress.size, Repo.watched.size, Repo.myList.size, Repo.activeProfile.id, Repo.tmdbMatched > 0) {
+        Repo.refreshPersonal()
+    }
     val heroPool = if (heroPicks.isNotEmpty()) heroPicks else remember(latestMovies, latestSeries) {
         val mixed = ArrayList<Vod>()
         for (i in 0 until 4) {
@@ -160,6 +165,10 @@ fun HomeScreen(
                     onCatalog("Séries", VodKind.SERIES, null, VodSort.RECENT)
                 }
             }
+        }
+        // Made for this profile, from what it watched.
+        items(personalRows) { row ->
+            VodRow(row.title, row.items, onOpen, if (row.categoryId == null) null else ({ onCatalog(row.title, row.kind, row.categoryId, row.sort) }))
         }
         items(smartRows) { row ->
             VodRow(row.title, row.items, onOpen) {

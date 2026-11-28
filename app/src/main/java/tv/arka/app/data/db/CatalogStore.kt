@@ -682,6 +682,36 @@ class CatalogStore(private val database: ArkaDatabase) {
         year = match.year.ifBlank { vod.year },
     )
 
+    /**
+     * The works of the catalogue that correspond to these TMDB ids, in the order given, one entry
+     * per work (best version), without what is hidden on this device or for this profile.
+     */
+    suspend fun byTmdbIds(source: Source, kind: VodKind, ids: List<Int>, limit: Int): List<Vod> {
+        val wanted = ids.distinct().take(120)
+        if (wanted.isEmpty()) return emptyList()
+        val sql = StringBuilder(if (avoidUhd) SMART_BEST_LIGHT else SMART_BEST)
+            .append(" WHERE t.sourceId = ? AND t.kind = ? AND t.tmdbId IN (").append(wanted.joinToString(",") { "?" }).append(")")
+        val args = ArrayList<Any>()
+        args.add(source.id)
+        args.add(kindName(kind))
+        args.addAll(wanted)
+        lockFilter(sql, args, kindName(kind), "v.")
+        sql.append(" GROUP BY t.tmdbId")
+        val rows = dao.queryTmdb(SimpleSQLiteQuery(sql.toString(), args.toTypedArray()))
+        val order = wanted.withIndex().associate { it.value to it.index }
+        return enrichedList(source, kind, rows.sortedBy { order[it.tmdbId] ?: Int.MAX_VALUE }.take(limit))
+    }
+
+    /** Genres (TMDB ids) of the given titles of the source, one list per matched title. */
+    suspend fun genresOf(source: Source, kind: VodKind, streamIds: List<String>): List<List<Int>> {
+        val wanted = streamIds.distinct().take(200)
+        if (wanted.isEmpty()) return emptyList()
+        val sql = "SELECT * FROM tmdb WHERE sourceId = ? AND kind = ? AND tmdbId > 0 AND streamId IN (" +
+            wanted.joinToString(",") { "?" } + ")"
+        return dao.queryTmdb(SimpleSQLiteQuery(sql, (listOf<Any>(source.id, kindName(kind)) + wanted).toTypedArray()))
+            .map { row -> row.genres.split(',').mapNotNull { it.toIntOrNull() } }
+    }
+
     /** TMDB id of a matched title, or 0. */
     suspend fun tmdbId(source: Source, kind: VodKind, streamId: String): Int =
         dao.tmdbIdOf(source.id, kindName(kind), streamId) ?: 0

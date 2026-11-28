@@ -85,6 +85,57 @@ class TmdbTest {
     }
 
     @Test
+    fun readsTheDetailsOfAFilm() {
+        val json = """{"tagline":"La peur est le tueur de l'esprit.","runtime":155,
+          "genres":[{"id":878,"name":"Science-Fiction"},{"id":12,"name":"Aventure"}],
+          "belongs_to_collection":{"id":726871,"name":"Dune - Saga"},
+          "credits":{"cast":[{"name":"Timothée Chalamet","character":"Paul Atreides","profile_path":"/tc.jpg"},
+                             {"name":"Zendaya","character":"Chani","profile_path":null}],
+                     "crew":[{"name":"Denis Villeneuve","job":"Director"},{"name":"Hans Zimmer","job":"Original Music Composer"}]},
+          "recommendations":{"results":[{"id":693134},{"id":335984},{"id":0}]}}"""
+        val details = Tmdb.parseDetails(json, movie = true)
+        assertEquals("La peur est le tueur de l'esprit.", details.tagline)
+        assertEquals(listOf("Science-Fiction", "Aventure"), details.genres)
+        assertEquals(155, details.runtimeMinutes)
+        assertEquals(listOf("Denis Villeneuve"), details.directors)
+        assertEquals(listOf("Timothée Chalamet", "Zendaya"), details.cast.map { it.name })
+        assertEquals("https://image.tmdb.org/t/p/w185/tc.jpg", details.cast[0].photo)
+        assertEquals("", details.cast[1].photo)
+        assertEquals(726871, details.collectionId)
+        assertEquals("Dune - Saga", details.collectionName)
+        assertEquals(listOf(693134, 335984), details.recommended)
+    }
+
+    @Test
+    fun readsTheDetailsOfASeriesAndToleratesMissingParts() {
+        val series = Tmdb.parseDetails(
+            """{"created_by":[{"name":"Jeff Davis"}],"episode_run_time":[42],"genres":[{"name":"Drame"}]}""",
+            movie = false,
+        )
+        assertEquals(listOf("Jeff Davis"), series.directors)
+        assertEquals(42, series.runtimeMinutes)
+        assertEquals(0, series.collectionId)
+        val empty = Tmdb.parseDetails("{}", movie = true)
+        assertEquals("", empty.tagline)
+        assertEquals(0, empty.cast.size)
+        assertEquals(0, empty.recommended.size)
+    }
+
+    @Test
+    fun ordersASagaByReleaseDateAndReadsASeason() {
+        val saga = """{"parts":[{"id":3,"release_date":"2026-12-18"},{"id":1,"release_date":"2021-09-15"},
+            {"id":4,"release_date":""},{"id":2,"release_date":"2024-02-27"}]}"""
+        assertEquals(listOf(1, 2, 3, 4), Tmdb.parseCollection(saga))
+        assertEquals(emptyList<Int>(), Tmdb.parseCollection("{}"))
+        val season = Tmdb.parseSeason(
+            """{"episodes":[{"episode_number":5,"name":"Meute contre meute","overview":"Scott…","still_path":"/s.jpg","runtime":41}]}"""
+        )
+        assertEquals("Meute contre meute", season.getValue(5).name)
+        assertEquals("https://image.tmdb.org/t/p/w300/s.jpg", season.getValue(5).still)
+        assertEquals(41, season.getValue(5).runtimeMinutes)
+    }
+
+    @Test
     fun readsThePairingForm() {
         val form = PairingServer.parseForm("code=1234&value=eyJhbGci.abc%2Bdef+ghi&empty=")
         assertEquals("1234", form["code"])

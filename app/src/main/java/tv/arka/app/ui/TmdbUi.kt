@@ -1,5 +1,19 @@
 package tv.arka.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import tv.arka.app.data.VodKind
+
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.layout.Arrangement
@@ -214,5 +228,72 @@ fun DeviceSettings() {
                 fontWeight = FontWeight(400),
             )
         }
+    }
+}
+
+/** On a detail screen: tagline, genres, direction, cast, the rest of the saga and what TMDB recommends. */
+@Composable
+fun TitleExtrasSection(vod: Vod, onOpen: (Vod) -> Unit) {
+    var extras by remember(vod.id) { mutableStateOf<Repo.TitleExtras?>(null) }
+    LaunchedEffect(vod.id, Repo.tmdbToken.isNotBlank()) {
+        extras = Repo.titleExtras(vod)
+    }
+    val loaded = extras ?: return
+    val details = loaded.details
+    Column(Modifier.fillMaxWidth().padding(top = ArkaSpacing.md)) {
+        Column(Modifier.padding(horizontal = ArkaTheme.margin), verticalArrangement = Arrangement.spacedBy(ArkaSpacing.xs)) {
+            if (details.tagline.isNotBlank()) {
+                Text("« " + details.tagline + " »", style = ArkaTheme.type.body, color = ArkaColors.TextPrimary)
+            }
+            val facts = listOfNotNull(
+                details.genres.take(3).joinToString(", ").takeIf { it.isNotBlank() },
+                if (details.runtimeMinutes > 0) "${details.runtimeMinutes} min" else null,
+            ).joinToString(" · ")
+            if (facts.isNotBlank()) Text(facts, color = ArkaColors.TextSecondary, style = ArkaTheme.type.label, fontWeight = FontWeight(500))
+            if (details.directors.isNotEmpty()) {
+                Text(
+                    (if (vod.kind == VodKind.MOVIE) "Réalisation : " else "Création : ") + details.directors.joinToString(", "),
+                    color = ArkaColors.TextSecondary,
+                    style = ArkaTheme.type.label,
+                    fontWeight = FontWeight(500),
+                )
+            }
+        }
+        if (details.cast.isNotEmpty()) {
+            SectionTitle("Distribution", null)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = ArkaTheme.margin),
+                horizontalArrangement = Arrangement.spacedBy(ArkaSpacing.md),
+            ) {
+                items(details.cast) { person ->
+                    Column(Modifier.width(92.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.size(72.dp).clip(CircleShape).background(ArkaColors.Surface)) {
+                            if (person.photo.isNotBlank()) ArkaImage(person.photo, Modifier.fillMaxSize())
+                        }
+                        Text(
+                            person.name,
+                            style = ArkaTheme.type.label,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = ArkaSpacing.xs),
+                        )
+                        if (person.role.isNotBlank()) {
+                            Text(
+                                person.role,
+                                color = ArkaColors.TextSecondary,
+                                style = ArkaTheme.type.label,
+                                fontWeight = FontWeight(400),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (loaded.saga.isNotEmpty()) VodRow(details.collectionName.ifBlank { "La saga" }, loaded.saga, onOpen)
+        if (loaded.recommended.isNotEmpty()) VodRow("Si vous avez aimé ce titre", loaded.recommended, onOpen)
     }
 }

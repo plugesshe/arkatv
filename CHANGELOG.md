@@ -60,6 +60,16 @@
   charge »), et remise à zéro des titres en échec.
 - Flux adaptatifs : jamais de variante plus grande que ce que l'appareil décode.
 
+### Recommandations et fiches enrichies
+- Accueil, pour chaque profil : « Parce que vous avez regardé… », « La suite de … » pour une saga
+  commencée, et « Pour vous » d'après les genres les plus regardés. Seuls les titres présents dans la
+  source et pas encore vus sont proposés.
+- Fiche d'un titre reconnu par TMDB : accroche, genres, durée, réalisation ou création, distribution avec
+  photos, les autres films de la saga et « Si vous avez aimé ce titre ».
+- Séries : nom, résumé et image des épisodes complétés par TMDB quand la source n'en fournit pas.
+- Ces informations sont gardées dans de petits fichiers, chargées seulement pour les titres ouverts : la
+  base des rapprochements TMDB n'est pas modifiée et rien n'est à resynchroniser.
+
 ### Catalogue enrichi (TMDB)
 - Analyse TMDB environ dix fois plus rapide (plusieurs titres à la fois) et qui ne s'arrête plus sur une
   erreur réseau passagère ni sur un titre que TMDB refuse.

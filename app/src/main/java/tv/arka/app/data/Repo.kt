@@ -456,6 +456,182 @@ object Repo {
         }
     }
 
+    // ----- Details from TMDB, kept as small files: nothing here changes the catalogue database.
+
+    private var tmdbFolder: java.io.File? = null
+
+    /** Returns the cached answer when it is recent enough, otherwise fetches and keeps it. */
+    private fun cachedTmdb(key: String, maxAgeDays: Int, fetch: () -> String): String {
+        val folder = tmdbFolder
+        val file = if (folder != null) java.io.File(folder, "$key.json") else null
+        val maxAge = maxAgeDays * 24L * 3600 * 1000
+        if (file != null && file.exists() && System.currentTimeMillis() - file.lastModified() < maxAge) {
+            return file.readText()
+        }
+        return try {
+            val fresh = fetch()
+            if (file != null) {
+                folder?.mkdirs()
+                file.writeText(fresh)
+            }
+            fresh
+        } catch (e: java.io.IOException) {
+            // Offline: an old answer is better than none.
+            if (file != null && file.exists()) file.readText() else throw e
+        }
+    }
+
+    /** Cast, saga and recommendations of one title, limited to what the source really offers. */
+    class TitleExtras(val details: Tmdb.Details, val saga: List<Vod>, val recommended: List<Vod>)
+
+    suspend fun titleExtras(vod: Vod): TitleExtras? {
+        val source = active ?: return null
+        val catalogStore = store ?: return null
+        val token = tmdbToken
+        if (token.isBlank() || source.type != "xtream") return null
+        return withContext(Dispatchers.IO) {
+            try {
+                val movie = vod.kind == VodKind.MOVIE
+                val id = catalogStore.tmdbId(source, vod.kind, vod.id)
+                if (id <= 0) {
+                    null
+                } else {
+                    val prefix = if (movie) "movie" else "tv"
+                    val details = Tmdb.parseDetails(cachedTmdb("${prefix}_$id", 14) { Tmdb.detailsJson(token, movie, id) }, movie)
+                    val saga = if (details.collectionId > 0) {
+                        val parts = Tmdb.parseCollection(
+                            cachedTmdb("collection_${details.collectionId}", 14) { Tmdb.collectionJson(token, details.collectionId) }
+                        )
+                        catalogStore.byTmdbIds(source, VodKind.MOVIE, parts.filter { it != id }, 20)
+                    } else {
+                        emptyList()
+                    }
+                    TitleExtras(details, saga, catalogStore.byTmdbIds(source, vod.kind, details.recommended, 20))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
+    /** Names, summaries and pictures of the episodes of a season, by episode number. */
+    suspend fun seasonInfo(vod: Vod, season: Int): Map<Int, Tmdb.EpisodeInfo> {
+        val source = active ?: return emptyMap()
+        val catalogStore = store ?: return emptyMap()
+        val token = tmdbToken
+        if (token.isBlank() || source.type != "xtream" || vod.kind != VodKind.SERIES || season < 0) return emptyMap()
+        return withContext(Dispatchers.IO) {
+            try {
+                val id = catalogStore.tmdbId(source, VodKind.SERIES, vod.id)
+                if (id <= 0) emptyMap() else Tmdb.parseSeason(cachedTmdb("tv_${id}_season_$season", 7) { Tmdb.seasonJson(token, id, season) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyMap()
+            }
+        }
+    }
+
+    // ----- Rows made for the active profile, from what it watched.
+
+    var personalRows by mutableStateOf(listOf<SmartRow>())
+    private var personalJob: Job? = null
+
+    /**
+     * Rebuilds the personal rows: "because you watched…" (TMDB recommendations present in the
+     * source), the rest of a saga already started, and the genres this profile watches most.
+     * Titles already watched or in progress are left out. Needs matched titles and a TMDB key.
+     */
+    fun refreshPersonal() {
+        val source = active ?: return
+        val catalogStore = store ?: return
+        val token = tmdbToken
+        if (token.isBlank() || source.type != "xtream" || tmdbMatched == 0) {
+            personalRows = emptyList()
+            return
+        }
+        // Seeds, most recent first: what is in progress, then the list, then what was finished.
+        val seeds = ArrayList<Pair<VodKind, String>>()
+        for (entry in progress) {
+            val key = entry.item.key
+            if (key.startsWith("m:")) seeds.add(VodKind.MOVIE to key.removePrefix("m:"))
+            if (key.startsWith("e:") && entry.item.seriesId.isNotBlank()) seeds.add(VodKind.SERIES to entry.item.seriesId)
+        }
+        for (vod in myList) seeds.add(vod.kind to vod.id)
+        for (vod in followed) seeds.add(VodKind.SERIES to vod.id)
+        for (key in watched.toList().asReversed()) if (key.startsWith("m:")) seeds.add(VodKind.MOVIE to key.removePrefix("m:"))
+        val distinct = seeds.distinct()
+        if (distinct.isEmpty()) {
+            personalRows = emptyList()
+            return
+        }
+        val seenMovies = (watched + progress.map { it.item.key }).filter { it.startsWith("m:") }.map { it.removePrefix("m:") }.toSet()
+        val seenSeries = distinct.filter { it.first == VodKind.SERIES }.map { it.second }.toSet()
+        val profileAtStart = activeProfile.id
+        personalJob?.cancel()
+        personalJob = scope.launch {
+            try {
+                val rows = withContext(Dispatchers.IO) {
+                    val built = ArrayList<SmartRow>()
+                    fun unseen(items: List<Vod>) = items.filter { if (it.kind == VodKind.MOVIE) it.id !in seenMovies else it.id !in seenSeries }
+                    val sagasDone = HashSet<Int>()
+                    for ((kind, streamId) in distinct.take(PERSONAL_SEEDS)) {
+                        val id = catalogStore.tmdbId(source, kind, streamId)
+                        if (id <= 0) continue
+                        val movie = kind == VodKind.MOVIE
+                        val json = try {
+                            cachedTmdb((if (movie) "movie_" else "tv_") + id, 14) { Tmdb.detailsJson(token, movie, id) }
+                        } catch (e: java.io.IOException) {
+                            continue
+                        }
+                        val details = Tmdb.parseDetails(json, movie)
+                        val seedName = catalogStore.byTmdbIds(source, kind, listOf(id), 1).firstOrNull()?.name ?: continue
+                        if (details.collectionId > 0 && sagasDone.add(details.collectionId)) {
+                            val parts = try {
+                                Tmdb.parseCollection(
+                                    cachedTmdb("collection_${details.collectionId}", 14) { Tmdb.collectionJson(token, details.collectionId) }
+                                )
+                            } catch (e: java.io.IOException) {
+                                emptyList()
+                            }
+                            val rest = unseen(catalogStore.byTmdbIds(source, VodKind.MOVIE, parts.filter { it != id }, 20))
+                            if (rest.isNotEmpty()) {
+                                built.add(SmartRow("La suite de « " + details.collectionName.ifBlank { seedName } + " »", rest, VodKind.MOVIE, null, VodSort.POPULAR))
+                            }
+                        }
+                        val similar = unseen(catalogStore.byTmdbIds(source, kind, details.recommended, 20))
+                        if (similar.size >= PERSONAL_ROW_MIN) {
+                            built.add(SmartRow("Parce que vous avez regardé « $seedName »", similar, kind, null, VodSort.POPULAR))
+                        }
+                    }
+                    // The genres this profile comes back to, without any request to TMDB.
+                    for (kind in listOf(VodKind.MOVIE, VodKind.SERIES)) {
+                        val ids = distinct.filter { it.first == kind }.map { it.second }
+                        val counts = HashMap<Int, Int>()
+                        for (genres in catalogStore.genresOf(source, kind, ids)) for (genre in genres) counts[genre] = (counts[genre] ?: 0) + 1
+                        val names = (if (kind == VodKind.MOVIE) Tmdb.movieGenres else Tmdb.seriesGenres).toMap()
+                        val favourite = counts.entries.filter { it.value >= 2 && names.containsKey(it.key) }.maxByOrNull { it.value } ?: continue
+                        val picks = unseen(catalogStore.smartRow(source, kind, favourite.key, false, 40)).take(24)
+                        if (picks.size >= PERSONAL_ROW_MIN) {
+                            built.add(SmartRow("Pour vous · " + names.getValue(favourite.key), picks, kind, "g:" + favourite.key, VodSort.POPULAR))
+                        }
+                    }
+                    built
+                }
+                if (active?.id == source.id && activeProfile.id == profileAtStart) personalRows = rows
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The other rows stay as they are.
+            }
+        }
+    }
+
+    private const val PERSONAL_SEEDS = 4
+    private const val PERSONAL_ROW_MIN = 4
+
     /** Trailer of a matched title on YouTube, or null (no key, not matched, none listed, no network). */
     suspend fun trailerUrl(vod: Vod): String? {
         val source = active ?: return null
@@ -577,6 +753,7 @@ object Repo {
         smartHome = Store.smartHome
         if (initialised) return
         initialised = true
+        tmdbFolder = java.io.File(context.applicationContext.filesDir, "tmdb")
         store = CatalogStore(ArkaDatabase.create(context.applicationContext))
         store?.avoidUhd = !tv.arka.app.player.DeviceVideo.capabilities.uhd
         updateVisibility()
@@ -735,6 +912,7 @@ object Repo {
             heroPicks = emptyList()
             smartMovieGenres = emptyList()
             smartSeriesGenres = emptyList()
+            personalRows = emptyList()
         }
     }
 

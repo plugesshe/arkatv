@@ -240,6 +240,12 @@ class CatalogStoreTest {
         suspend fun provider() = store.vodPage(xtream, VodKind.MOVIE, null, VodSort.PROVIDER, null, 10, 0).map { it.id }
         suspend fun merged() = store.smartPage(xtream, VodKind.MOVIE, null, VodSort.POPULAR, null, 10, 0).map { it.id }
 
+        // Recommendations and sagas: only what the source has, in the order asked, versions merged.
+        assertEquals(listOf("3", "2"), store.byTmdbIds(xtream, VodKind.MOVIE, listOf(10, 777, 9), 10).map { it.id })
+        assertEquals(listOf("2"), store.byTmdbIds(xtream, VodKind.MOVIE, listOf(9, 10), 1).map { it.id })
+        assertTrue(store.byTmdbIds(xtream, VodKind.MOVIE, emptyList(), 10).isEmpty())
+        assertEquals(listOf(listOf(878), listOf(18)), store.genresOf(xtream, VodKind.MOVIE, listOf("2", "3", "4")).sortedBy { -it[0] })
+
         // A device that decodes everything keeps the whole catalogue, 4K first for a merged work.
         assertEquals(listOf("1", "2", "3", "4", "5"), provider())
         assertEquals(listOf("3", "2"), merged())
@@ -254,6 +260,7 @@ class CatalogStoreTest {
         assertEquals(3, summary.movieCount)
         assertEquals(listOf("all"), summary.vodCategories.map { it.id })
         assertEquals(1, store.smartCounts(xtream, VodKind.MOVIE, listOf(878, 18)).total)
+        assertEquals(listOf("2"), store.byTmdbIds(xtream, VodKind.MOVIE, listOf(10, 9), 10).map { it.id })
 
         // A title that failed to decode on this device leaves its lists too.
         store.hiddenIds = mapOf("movie" to setOf("5"))
