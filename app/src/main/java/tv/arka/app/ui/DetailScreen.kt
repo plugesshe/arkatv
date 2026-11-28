@@ -107,7 +107,8 @@ fun DetailScreen(vod: Vod, onBack: () -> Unit, onOpen: (Vod) -> Unit) {
     // Names, summaries and pictures of the episodes from TMDB, where the source has none.
     var episodeInfo by remember(vod.id) { mutableStateOf(mapOf<Int, Tmdb.EpisodeInfo>()) }
     LaunchedEffect(vod.id, season) {
-        episodeInfo = if (vod.kind == VodKind.SERIES && season >= 0) Repo.seasonInfo(vod, season) else emptyMap()
+        val number = season
+        episodeInfo = if (vod.kind == VodKind.SERIES && number != null && number >= 0) Repo.seasonInfo(vod, number) else emptyMap()
     }
     val episodes = if (season != null) seasons[season].orEmpty() else emptyList()
 
