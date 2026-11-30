@@ -960,10 +960,13 @@ object Repo {
 
             // 2. Refresh from the provider when asked, when nothing is cached, or when stale.
             val refreshAfter = Store.catalogRefreshHours * 3600 * 1000L
-            if (force || !hasCache || (refreshAfter > 0 && now - lastSync > refreshAfter)) {
+            // Films without series, or the reverse, on an Xtream source usually means one of the two
+            // downloads failed the last time: try again without waiting for the usual delay.
+            val lopsided = source.type == "xtream" && (movieCount == 0) != (seriesCount == 0) && now - lastSync > 10 * 60 * 1000L
+            if (force || !hasCache || lopsided || (refreshAfter > 0 && now - lastSync > refreshAfter)) {
                 refreshing = hasCache
                 try {
-                    val result = sync(source, catalogStore)
+                    val result = sync(source, catalogStore, manual = force)
                     val discoveredEpgUrl = result.epgUrl
                     val format = Store.liveFormat
                     val fresh = withContext(Dispatchers.IO) { catalogStore.loadSummary(source, format, ROW_SIZE) }
@@ -972,6 +975,10 @@ object Repo {
                     catalogVersion++
                     lastSync = now
                     Store.setLastSync(source.id, now)
+                    if (result.incomplete) {
+                        syncError = "Les films ou les séries n'ont pas pu être chargés. Nouvel essai dans quelques minutes, " +
+                            "ou « Actualiser » dans Mon espace › Sources."
+                    }
                     if (discoveredEpgUrl.isNotBlank()) Store.setDiscoveredEpgUrl(source.id, discoveredEpgUrl)
                     result.account?.let {
                         account = it
@@ -1030,13 +1037,31 @@ object Repo {
      * the full lists never sit in memory, and a failure leaves the previous catalogue untouched.
      * Returns the guide URL found in an M3U header, if any.
      */
-    private class SyncResult(val epgUrl: String, val account: AccountInfo?)
+    /** [incomplete] is true when films or series could not be downloaded and nothing was there before. */
+    private class SyncResult(val epgUrl: String, val account: AccountInfo?, val incomplete: Boolean)
 
-    private suspend fun sync(source: Source, catalogStore: CatalogStore): SyncResult {
+    /**
+     * A refresh never empties a section that was there, and an automatic one never guts it either:
+     * providers sometimes answer with an empty or cut-off list (too many connections, a hiccup).
+     * Throwing here cancels the whole refresh, so the catalogue already stored is kept.
+     */
+    private fun checkNotLost(label: String, before: Int, after: Int, manual: Boolean) {
+        if (before > 0 && after == 0) {
+            throw IOException("Le fournisseur n'a renvoyé aucun contenu pour les $label : l'ancien catalogue est conservé.")
+        }
+        if (!manual && before >= 40 && after < before / 2) {
+            throw IOException("Le fournisseur a renvoyé une liste incomplète pour les $label : l'ancien catalogue est conservé.")
+        }
+    }
+
+    private suspend fun sync(source: Source, catalogStore: CatalogStore, manual: Boolean): SyncResult {
         // A provider without films or series must not block the channels. But once a kind has
         // been stored, failing to download it again fails the refresh rather than emptying it.
-        val hadMovies = catalogStore.count(source, VodKind.MOVIE) > 0
-        val hadSeries = catalogStore.count(source, VodKind.SERIES) > 0
+        val moviesBefore = catalogStore.count(source, VodKind.MOVIE)
+        val seriesBefore = catalogStore.count(source, VodKind.SERIES)
+        val hadMovies = moviesBefore > 0
+        val hadSeries = seriesBefore > 0
+        var incomplete = false
         val format = Store.liveFormat
         return withContext(Dispatchers.IO) {
             var epgUrl = ""
@@ -1050,6 +1075,7 @@ object Repo {
                         writer.movieCategories(header.vodCategories)
                         epgUrl = header.epgUrl
                     }
+                    checkNotLost("films", moviesBefore, writer.movieCount, manual)
                 }
             } else {
                 val api = XtreamApi(source)
@@ -1057,25 +1083,33 @@ object Repo {
                 catalogStore.replaceBlocking(source) { writer ->
                     writer.liveCategories(api.liveCategories())
                     api.eachLiveStream(format, writer::channel)
-                    optional(required = hadMovies) {
+                    val moviesLoaded = optional(required = hadMovies) {
                         writer.movieCategories(api.vodCategories())
                         api.eachMovie(writer::vod)
                     }
-                    optional(required = hadSeries) {
+                    val seriesLoaded = optional(required = hadSeries) {
                         writer.seriesCategories(api.seriesCategories())
                         api.eachSeries(writer::vod)
                     }
+                    // A first download that failed is not "this provider has no films": it is
+                    // reported, and tried again at the next start.
+                    if (!moviesLoaded || !seriesLoaded) incomplete = true
+                    checkNotLost("films", moviesBefore, writer.movieCount, manual)
+                    checkNotLost("séries", seriesBefore, writer.seriesCount, manual)
                 }
             }
-            SyncResult(epgUrl, info)
+            SyncResult(epgUrl, info, incomplete)
         }
     }
 
-    private inline fun optional(required: Boolean, block: () -> Unit) {
+    /** Returns false when [block] failed and that was tolerated because nothing was stored before. */
+    private inline fun optional(required: Boolean, block: () -> Unit): Boolean {
         try {
             block()
+            return true
         } catch (e: Exception) {
             if (required) throw e
+            return false
         }
     }
 

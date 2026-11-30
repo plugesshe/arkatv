@@ -36,6 +36,10 @@ class CatalogStore(private val database: ArkaDatabase) {
         private var moviePos = 0
         private var seriesPos = 0
 
+        /** How many films and series have been written so far. */
+        val movieCount: Int get() = moviePos
+        val seriesCount: Int get() = seriesPos
+
         fun liveCategories(list: List<Category>) = categories(LIVE, list)
         fun movieCategories(list: List<Category>) = categories(MOVIE, list)
         fun seriesCategories(list: List<Category>) = categories(SERIES, list)

@@ -60,6 +60,13 @@
   charge »), et remise à zéro des titres en échec.
 - Flux adaptatifs : jamais de variante plus grande que ce que l'appareil décode.
 
+### Catalogue
+- Correction : sur un premier chargement, un échec du téléchargement des films (ou des séries) était
+  ignoré sans rien dire, et la section restait vide jusqu'à l'actualisation suivante. L'échec est
+  maintenant signalé et le chargement réessayé de lui-même après quelques minutes.
+- Une actualisation ne vide plus jamais une section qui existait, et une actualisation automatique ne la
+  réduit plus de moitié : si le fournisseur renvoie une liste vide ou coupée, l'ancien catalogue est gardé.
+
 ### Recommandations et fiches enrichies
 - Accueil, pour chaque profil : « Parce que vous avez regardé… », « La suite de … » pour une saga
   commencée, et « Pour vous » d'après les genres les plus regardés. Seuls les titres présents dans la
